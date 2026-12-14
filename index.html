@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reel Scanner</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#e9edf0;--card:#fff;--ink:#14202b;--mute:#5a6874;--line:#cdd5db;--acc:#0b7a75;--accink:#fff;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#10171d;--card:#18222b;--ink:#e6edf2;--mute:#93a3b0;--line:#2c3a46;--acc:#38c4bb;--accink:#06201e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 system-ui,sans-serif;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:26px;margin:0 0 12px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+label{display:block;font-size:14px;color:var(--mute);margin-bottom:4px}
+input{width:100%;font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:6px;padding:12px}
+input:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.row>*{flex:1 1 140px}
+button{font:inherit;font-weight:600;border-radius:6px;padding:12px 16px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer}
+button.p{background:var(--acc);color:var(--accink)}
+button.d{flex:0 0 auto;padding:4px 10px;border-color:var(--line);color:var(--mute);font-weight:400}
+video{width:100%;max-height:260px;background:#000;border-radius:8px;margin-bottom:10px}
+.note{font-size:14px;color:var(--mute);margin:8px 0 0}
+.warn{color:#a85a00;font-weight:600}
+@media (prefers-color-scheme:dark){.warn{color:#f0b05a}}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+th{font-size:14px;color:var(--mute);font-weight:500}
+.wrap{overflow-x:auto}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Reel Scanner</h1>
+
+<section>
+  <video id="vid" playsinline muted hidden></video>
+  <label for="code">Barcode (scan with a scanner, or use the camera)</label>
+  <input id="code" class="mono" autocomplete="off" autofocus>
+  <p class="note warn" id="dup" hidden></p>
+  <label for="qty" style="margin-top:12px">Quantity</label>
+  <input id="qty" inputmode="numeric" autocomplete="off">
+  <div class="row">
+    <button class="p" id="save">Save reel</button>
+    <button id="cam">Use camera</button>
+  </div>
+  <p class="note" id="msg"></p>
+</section>
+
+<section>
+  <label for="q">Search</label>
+  <input id="q" placeholder="Part number">
+  <p class="note" id="count"></p>
+  <div class="wrap"><table>
+    <thead><tr><th>Part number</th><th>Qty</th><th>Time</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+  <div class="row">
+    <button id="dl">Download Excel file (CSV)</button>
+    <button id="copy">Copy for Excel</button>
+  </div>
+  <textarea id="tsv" class="mono" rows="5" hidden style="width:100%;margin-top:10px"></textarea>
+</section>
+</main>
+
+<script>
+var $=function(i){return document.getElementById(i)};
+var items=[];
+try{items=JSON.parse(localStorage.getItem("reels")||"[]")}catch(e){}
+function persist(){try{localStorage.setItem("reels",JSON.stringify(items))}catch(e){$("msg").textContent="Couldn’t save on this browser. Download the file now to keep your data."}}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+
+// Pull the part number (and quantity if the label has it) out of the barcode text
+function parse(raw){
+  var s=raw.trim(),pn=s,qty="";
+  var toks=s.split(/[\x1d\x1e\x04\u241d\u241e]|\s{2,}/).filter(Boolean);
+  if(toks.length>1){
+    var p1="",p30="",pp="";
+    toks.forEach(function(t){
+      var m=t.match(/^(30P|1P|P|Q)(.+)$/);
+      if(!m)return;
+      if(m[1]==="1P")p1=m[2];else if(m[1]==="30P")p30=m[2];else if(m[1]==="P")pp=m[2];else qty=m[2].replace(/\D/g,"");
+    });
+    pn=p1||pp||p30||s;
+  }
+  return {pn:pn.replace(/\s+/g,"").toUpperCase(),qty:qty};
+}
+
+var paused=false;
+function onCode(){
+  var raw=$("code").value; if(!raw.trim())return;
+  var p=parse(raw);
+  $("code").value=p.pn;
+  if(p.qty)$("qty").value=p.qty;
+  var hit=items.filter(function(x){return x.pn===p.pn});
+  $("dup").hidden=!hit.length;
+  if(hit.length)$("dup").textContent="Already saved "+hit.length+" time(s), last quantity "+hit[0].qty+".";
+  $("qty").focus();$("qty").select();
+}
+$("code").onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();onCode()}};
+$("code").onchange=onCode;
+$("qty").onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();save()}};
+
+function save(){
+  var pn=$("code").value.trim().toUpperCase(),qty=$("qty").value.trim();
+  if(!pn){$("msg").textContent="Scan a barcode first.";return}
+  if(!qty){$("msg").textContent="Enter the quantity.";$("qty").focus();return}
+  items.unshift({pn:pn,qty:qty,t:new Date().toLocaleString()});
+  persist();render();
+  $("code").value="";$("qty").value="";$("dup").hidden=true;
+  $("msg").textContent="Saved "+pn+" ("+qty+").";
+  paused=false;
+  if(!stream)$("code").focus();
+}
+$("save").onclick=save;
+
+var editing=-1;
+function render(){
+  var q=$("q").value.trim().toUpperCase();
+  var list=items.map(function(x,i){x.i=i;return x}).filter(function(x){return !q||x.pn.indexOf(q)>-1});
+  $("rows").innerHTML=list.map(function(x){
+    if(x.i===editing)return '<tr><td><input id="e-pn" class="mono" value="'+esc(x.pn)+'" aria-label="Part number"></td><td><input id="e-qty" inputmode="numeric" value="'+esc(x.qty)+'" aria-label="Quantity"></td><td>'+esc(x.t)+'</td><td style="white-space:nowrap"><button class="d" data-a="ok" data-i="'+x.i+'">Save</button> <button class="d" data-a="no" data-i="'+x.i+'">Cancel</button></td></tr>';
+    return '<tr><td class="mono">'+esc(x.pn)+'</td><td>'+esc(x.qty)+'</td><td>'+esc(x.t)+'</td><td style="white-space:nowrap"><button class="d" data-a="del" data-i="'+x.i+'">Delete</button> <button class="d" data-a="edit" data-i="'+x.i+'">Edit</button></td></tr>';
+  }).join("");
+  $("count").textContent=items.length?items.length+" reel(s) saved":"Nothing saved yet.";
+}
+$("rows").onclick=function(e){
+  var a=e.target.getAttribute("data-a"),i=+e.target.getAttribute("data-i");
+  if(!a)return;
+  if(a==="del"){
+    if(e.target.getAttribute("data-c")){items.splice(i,1);editing=-1;persist();render();$("msg").textContent="Deleted."}
+    else{e.target.textContent="Confirm";e.target.setAttribute("data-c","1")}
+  }else if(a==="edit"){
+    editing=i;render();var f=$("e-qty");if(f){f.focus();f.select()}
+  }else if(a==="no"){
+    editing=-1;render();
+  }else if(a==="ok"){
+    var pn=$("e-pn").value.trim().toUpperCase(),qty=$("e-qty").value.trim();
+    if(!pn||!qty){$("msg").textContent="Part number and quantity can’t be empty.";return}
+    items[i].pn=pn;items[i].qty=qty;editing=-1;persist();render();
+    $("msg").textContent="Updated "+pn+" ("+qty+").";
+  }
+};
+$("rows").onkeydown=function(e){
+  if(editing<0||!e.target.id||e.target.id.indexOf("e-")!==0)return;
+  if(e.key==="Enter"){e.preventDefault();var b=document.querySelector('button[data-a="ok"]');if(b)b.click()}
+  else if(e.key==="Escape"){editing=-1;render()}
+};
+$("q").oninput=render;
+
+function csv(){
+  var q=function(v){return '"'+String(v).replace(/"/g,'""')+'"'};
+  return "Part number,Quantity,Time\n"+items.map(function(x){return [q(x.pn),q(x.qty),q(x.t)].join(",")}).join("\n");
+}
+$("dl").onclick=function(){
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["\ufeff"+csv()],{type:"text/csv"}));
+  a.download="reels.csv";document.body.appendChild(a);a.click();a.remove();
+};
+$("copy").onclick=function(){
+  var t=csv().replace(/","/g,"\t").replace(/^"|"$/gm,"").replace(/"/g,"");
+  var ta=$("tsv");ta.value=t;ta.hidden=false;
+  var ok=function(){$("msg").textContent="Copied. Paste into Excel."};
+  var no=function(){ta.select();$("msg").textContent="Select the text and copy it."};
+  try{navigator.clipboard.writeText(t).then(ok,no)}catch(e){no()}
+};
+
+// Camera: works in Chrome on Android when the page is on https
+var stream=null,timer=null;
+$("cam").onclick=async function(){
+  if(stream){stopCam();return}
+  if(!("BarcodeDetector" in window)){$("msg").textContent="This browser can’t scan with the camera. Use Chrome, or a barcode scanner.";return}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});
+    var v=$("vid");v.srcObject=stream;v.hidden=false;await v.play();
+    $("cam").textContent="Stop camera";$("msg").textContent="Point the camera at the barcode.";
+    var det=new BarcodeDetector();paused=false;
+    timer=setInterval(async function(){
+      if(paused)return;
+      try{var r=await det.detect(v);if(r.length){paused=true;$("code").value=r[0].rawValue;if(navigator.vibrate)navigator.vibrate(60);onCode()}}catch(e){}
+    },350);
+  }catch(e){$("msg").textContent="Camera is blocked. Allow camera permission, and open the page from an https address.";stopCam()}
+};
+function stopCam(){
+  clearInterval(timer);if(stream)stream.getTracks().forEach(function(t){t.stop()});
+  stream=null;paused=false;$("vid").hidden=true;$("cam").textContent="Use camera";
+}
+render();
+</script>
+</body>
+</html>
